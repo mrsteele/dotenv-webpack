@@ -59,11 +59,11 @@
     "dotenv-defaults": "^7.0.0"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
     "neostandard": "^0.14.1",
     "publint": "^0.3.25",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.2",
     "webpack": "^5.113.0"
   }
 }
