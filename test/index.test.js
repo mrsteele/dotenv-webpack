@@ -1,24 +1,28 @@
-/* global jest, describe, test, expect, afterEach, beforeAll, beforeEach */
+'use strict'
 
-const { resolve } = require('path')
-const { createHash } = require('crypto')
+const { describe, test, beforeEach, afterEach, mock } = require('node:test')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const { readFileSync, rmSync } = require('node:fs')
 const webpack = require('webpack')
-const { readFileSync, rmSync } = require('fs')
 
-const Main = require('..')
+const Dotenv = require('..')
 
-const envEmpty = resolve(__dirname, './envs/.empty')
-const envEmptyExample = resolve(__dirname, './envs/.empty.example')
-const envSimple = resolve(__dirname, './envs/.simple')
-const envSimpleExample = resolve(__dirname, './envs/.simple.example')
-const envOneEmpty = resolve(__dirname, './envs/.oneempty')
-const envOneEmptyExample = resolve(__dirname, './envs/.oneempty.example')
-const envMissingOne = resolve(__dirname, './envs/.missingone')
-const envMissingOneExample = resolve(__dirname, './envs/.missingone.example')
-const envSystemvars = resolve(__dirname, './envs/.systemvars')
-const envSystemvarsExample = resolve(__dirname, './envs/.systemvars.example')
-const envExpanded = resolve(__dirname, './envs/.expanded')
-const envDefaults = resolve(__dirname, './envs/.defaults')
+const env = (name) => path.resolve(__dirname, 'envs', name)
+
+const envEmpty = env('.empty')
+const envEmptyExample = env('.empty.example')
+const envSimple = env('.simple')
+const envSimpleExample = env('.simple.example')
+const envOneEmpty = env('.oneempty')
+const envOneEmptyExample = env('.oneempty.example')
+const envMissingOne = env('.missingone')
+const envMissingOneExample = env('.missingone.example')
+const envSystemvars = env('.systemvars')
+const envSystemvarsExample = env('.systemvars.example')
+const envExpanded = env('.expanded')
+const envExpandedEdge = env('.expanded-edge')
+const envDefaults = env('.defaults')
 
 const emptyResult = {}
 const defaultEnvResult = { TEST: 'hi' }
@@ -34,116 +38,113 @@ const altDefaultsResult = { TEST_ALT: 'hi', TEST2_ALT: 'hidefault' }
 const altDefaultsResult2 = { TEST_ALT: 'hi', TEST2_ALT: 'youcanseethis' }
 const altOneEmptyResult = { TEST_ALT: '', TEST2_ALT: 'Hello' }
 
-const hash = (str) => createHash('md5').update(str).digest('hex').slice(0, 8)
-
-const getConfig = (target, plugin) => ({
-  mode: 'development',
-  devtool: false,
-  target,
-  entry: resolve(__dirname, './fixtures/index'),
-  output: {
-    path: resolve(__dirname, `./output/${hash(expect.getState().currentTestName)}`),
-    chunkFormat: 'commonjs'
-  },
-  plugins: [plugin]
-})
-
-const compile = (config, callback) => {
-  webpack(config, (err, stats) => {
-    expect(err).toBeNull()
-    expect(stats.compilation.errors).toHaveLength(0)
-
-    const result = readFileSync(
-      resolve(__dirname, config.output.path, 'main.js'),
-      { encoding: 'utf-8' }
-    )
-
-    callback(result)
-  })
-}
-
-const expectResultsToContainReplacements = (plugin, env, done) => {
-  const config = getConfig('web', plugin)
-
-  compile(config, (result) => {
-    Object.entries(env).forEach(([key, value]) => {
-      expect(result).toMatch(`const ${key} = "${value}"`)
-    })
-
-    done?.()
-  })
-}
-
-beforeAll(() => {
-  global.console.warn = jest.fn()
-})
+let warn
+let build = 0
 
 beforeEach(() => {
-  jest.resetAllMocks()
-
-  const outputDir = resolve(__dirname, `output/${hash(expect.getState().currentTestName)}`)
-  rmSync(outputDir, { recursive: true, force: true })
+  warn = mock.method(console, 'warn', () => {})
 })
 
-describe('Main', () => {
-  const DotenvPlugin = Main
+afterEach(() => {
+  mock.restoreAll()
+})
 
-  test('Should be an function.', () => {
-    expect(typeof DotenvPlugin).toEqual('function')
+/**
+ * Runs webpack with the plugin and resolves with the bundle's source, or
+ * rejects with the error webpack reported.
+ */
+const compile = (plugin, target = 'web') => {
+  const outputPath = path.resolve(__dirname, 'output', String(build++))
+  rmSync(outputPath, { recursive: true, force: true })
+
+  const config = {
+    mode: 'development',
+    devtool: false,
+    target,
+    entry: path.resolve(__dirname, 'fixtures/index'),
+    output: { path: outputPath, chunkFormat: 'commonjs' },
+    plugins: [plugin]
+  }
+
+  return new Promise((resolve, reject) => {
+    webpack(config, (err, stats) => {
+      if (err) {
+        return reject(err)
+      }
+
+      assert.deepEqual(stats.compilation.errors, [])
+      resolve(readFileSync(path.resolve(outputPath, 'main.js'), 'utf8'))
+    })
   })
+}
 
-  test('Should return a instance of Dotenv.', () => {
-    expect((new DotenvPlugin()).constructor.name).toEqual('Dotenv')
+const expectReplacements = async (plugin, expected) => {
+  const result = await compile(plugin)
+
+  for (const [key, value] of Object.entries(expected)) {
+    assert.ok(
+      result.includes(`const ${key} = ${JSON.stringify(value)}`),
+      `expected ${key} to be ${JSON.stringify(value)}`
+    )
+  }
+
+  return result
+}
+
+const expectMissing = (plugin, name) =>
+  assert.rejects(compile(plugin), { message: `Missing environment variable: ${name}` })
+
+describe('Dotenv', () => {
+  test('is a class', () => {
+    assert.equal(typeof Dotenv, 'function')
+    assert.equal(new Dotenv().constructor.name, 'Dotenv')
   })
 
   describe('Defaults', () => {
-    test('Should include environment variables that exist in .env file.', (done) => {
-      expectResultsToContainReplacements(new DotenvPlugin(), defaultEnvResult, done)
+    test('includes variables from the .env file', async () => {
+      await expectReplacements(new Dotenv(), defaultEnvResult)
     })
 
-    test('Should not expand variables by default', (done) => {
-      const expected = {
+    test('treats undefined options like unset ones', async () => {
+      await expectReplacements(new Dotenv({ path: undefined, prefix: undefined }), defaultEnvResult)
+    })
+
+    test('does not expand variables', async () => {
+      /* eslint-disable no-template-curly-in-string */
+      await expectReplacements(new Dotenv({ path: envExpanded }), {
         NODE_ENV: 'test',
         BASIC: 'basic',
         BASIC_EXPAND: '$BASIC',
         MACHINE: 'machine_env',
         MACHINE_EXPAND: '$MACHINE',
         UNDEFINED_EXPAND: '$UNDEFINED_ENV_KEY',
-        // eslint-disable-next-line
-        ESCAPED_EXPAND: '\\\\$ESCAPED',
+        ESCAPED_EXPAND: '\\$ESCAPED',
         MONGOLAB_DATABASE: 'heroku_db',
         MONGOLAB_USER: 'username',
         MONGOLAB_PASSWORD: 'password',
         MONGOLAB_DOMAIN: 'abcd1234.mongolab.com',
         MONGOLAB_PORT: '12345',
-        // eslint-disable-next-line
         MONGOLAB_URI: 'mongodb://${MONGOLAB_USER}:${MONGOLAB_PASSWORD}@${MONGOLAB_DOMAIN}:${MONGOLAB_PORT}/${MONGOLAB_DATABASE}',
-        // eslint-disable-next-line
         MONGOLAB_USER_RECURSIVELY: '${MONGOLAB_USER}:${MONGOLAB_PASSWORD}',
-        // eslint-disable-next-line
         MONGOLAB_URI_RECURSIVELY: 'mongodb://${MONGOLAB_USER_RECURSIVELY}@${MONGOLAB_DOMAIN}:${MONGOLAB_PORT}/${MONGOLAB_DATABASE}',
         WITHOUT_CURLY_BRACES_URI: 'mongodb://$MONGOLAB_USER:$MONGOLAB_PASSWORD@$MONGOLAB_DOMAIN:$MONGOLAB_PORT/$MONGOLAB_DATABASE',
         WITHOUT_CURLY_BRACES_USER_RECURSIVELY: '$MONGOLAB_USER:$MONGOLAB_PASSWORD',
         WITHOUT_CURLY_BRACES_URI_RECURSIVELY: 'mongodb://$MONGOLAB_USER_RECURSIVELY@$MONGOLAB_DOMAIN:$MONGOLAB_PORT/$MONGOLAB_DATABASE'
-      }
-
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envExpanded }),
-        expected,
-        done
-      )
+      })
+      /* eslint-enable no-template-curly-in-string */
     })
+  })
 
-    test('Should expand variables when configured', (done) => {
-      const expected = {
+  describe('Expand', () => {
+    test('expands variables', async () => {
+      await expectReplacements(new Dotenv({ path: envExpanded, expand: true }), {
         NODE_ENV: 'test',
         BASIC: 'basic',
         BASIC_EXPAND: 'basic',
         MACHINE: 'machine_env',
         MACHINE_EXPAND: 'machine_env',
         UNDEFINED_EXPAND: '',
-        // eslint-disable-next-line
-        ESCAPED_EXPAND: '\$ESCAPED',
+        ESCAPED_EXPAND: '$ESCAPED',
         MONGOLAB_DATABASE: 'heroku_db',
         MONGOLAB_USER: 'username',
         MONGOLAB_PASSWORD: 'password',
@@ -155,271 +156,193 @@ describe('Main', () => {
         WITHOUT_CURLY_BRACES_URI: 'mongodb://username:password@abcd1234.mongolab.com:12345/heroku_db',
         WITHOUT_CURLY_BRACES_USER_RECURSIVELY: 'username:password',
         WITHOUT_CURLY_BRACES_URI_RECURSIVELY: 'mongodb://username:password@abcd1234.mongolab.com:12345/heroku_db'
-      }
+      })
+    })
 
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envExpanded, expand: true }),
-        expected,
-        done
-      )
+    test('expands around escaped references', async () => {
+      await expectReplacements(new Dotenv({ path: envExpandedEdge, expand: true }), {
+        ESCAPED_MIDDLE: 'basic $LITERAL basic',
+        SPECIAL_EXPAND: '$&'
+      })
+    })
+
+    test('stops at circular references instead of overflowing the stack', async () => {
+      await expectReplacements(new Dotenv({ path: envExpandedEdge, expand: true }), {
+        CIRCULAR_A: 'a-b-',
+        CIRCULAR_B: 'b-a-',
+        SELF: 'self:'
+      })
     })
   })
 
   describe('Simple configuration', () => {
-    test('Should load enviornment variables when they exist in the .env file.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envSimple }),
-        simpleResult,
-        done
-      )
+    test('loads variables from the given file', async () => {
+      await expectReplacements(new Dotenv({ path: envSimple }), simpleResult)
     })
 
-    test('Should be an empty object when no environment variables exist in .env file.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: false }),
-        emptyResult,
-        done
-      )
+    test('loads nothing, without a warning, when path is false', async () => {
+      const result = await expectReplacements(new Dotenv({ path: false }), emptyResult)
+      assert.match(result, /const TEST = "MISSING_ENV_VAR"\.TEST/)
+      assert.equal(warn.mock.callCount(), 0)
     })
 
-    test('Should recognize safe-mode', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ safe: true }),
-        defaultEnvResult,
-        done
-      )
+    test('recognizes safe mode', async () => {
+      await expectReplacements(new Dotenv({ safe: true }), defaultEnvResult)
     })
 
-    test('Should fail when not passing safe-mode', (done) => {
-      const config = getConfig('web', new DotenvPlugin({ path: envMissingOne, safe: true }))
-
-      webpack(config, (err) => {
-        expect(err.message).toBe('Missing environment variable: TEST')
-
-        done()
-      })
+    test('fails when safe mode is not satisfied', async () => {
+      await expectMissing(new Dotenv({ path: envMissingOne, safe: true }), 'TEST')
     })
   })
 
   describe('Safe configuration', () => {
-    test('Should load successfully if variables defined', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envEmpty, safe: envEmptyExample }),
-        emptyResult,
-        () => {
-          expectResultsToContainReplacements(
-            new DotenvPlugin({ path: envSimple, safe: envSimpleExample }),
-            simpleResult,
-            done
-          )
-        }
-      )
+    test('loads when every variable is defined', async () => {
+      await expectReplacements(new Dotenv({ path: envEmpty, safe: envEmptyExample }), emptyResult)
+      await expectReplacements(new Dotenv({ path: envSimple, safe: envSimpleExample }), simpleResult)
     })
 
-    test('Should fail if env does not match sample.', (done) => {
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ path: envEmpty, safe: envSimpleExample })
-      )
+    test('fails when the env does not match the example', async () => {
+      await expectMissing(new Dotenv({ path: envEmpty, safe: envSimpleExample }), 'TEST')
+    })
 
-      webpack(config, (err) => {
-        expect(err.message).toBe('Missing environment variable: TEST')
+    test('fails when the env file is missing', async () => {
+      await expectMissing(new Dotenv({ path: env('.does.not.exist'), safe: envSimpleExample }), 'TEST')
+    })
 
-        done()
-      })
+    test('uses ./.env.example when path is false', async () => {
+      await expectMissing(new Dotenv({ path: false, safe: true }), 'TEST')
     })
   })
 
   describe('Defaults configuration', () => {
-    test('should support default configurations', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ defaults: true }),
-        defaultsResult,
-        done
+    test('loads .env.defaults when true', async () => {
+      await expectReplacements(new Dotenv({ defaults: true }), defaultsResult)
+    })
+
+    test('loads the given defaults file', async () => {
+      await expectReplacements(new Dotenv({ defaults: envDefaults }), defaultsResult2)
+    })
+
+    test('loads defaults when the env file is missing', async () => {
+      await expectReplacements(
+        new Dotenv({ path: env('.does.not.exist'), defaults: envDefaults, silent: true }),
+        { TEST: 'nope', TEST2: 'youcanseethis' }
       )
     })
 
-    test('should support string configurations', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ defaults: envDefaults }),
-        defaultsResult2,
-        done
-      )
+    test('loads only ./.env.defaults when path is false', async () => {
+      await expectReplacements(new Dotenv({ path: false, defaults: true }), { TEST: 'nope', TEST2: 'hidefault' })
     })
 
-    test('Should display warning when default cannot be loaded', (done) => {
-      const envDefaultName = '.does.not.exist'
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ defaults: envDefaultName }),
-        defaultEnvResult,
-        done
-      )
+    test('warns when the defaults file cannot be loaded', async () => {
+      const missing = '.does.not.exist'
+      await expectReplacements(new Dotenv({ defaults: missing }), defaultEnvResult)
 
-      expect(global.console.warn).toHaveBeenCalledWith(`Failed to load ${envDefaultName}.`)
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[`Failed to load ${missing}.`]])
     })
   })
 
   describe('System variables', () => {
     const originalPath = process.env.PATH
+
     beforeEach(() => {
       process.env.PATH = '/usr/local/bin:/usr/local/sbin:'
     })
+
     afterEach(() => {
       process.env.PATH = originalPath
+      delete process.env.TEST
     })
 
-    test('Should allow system env variables', (done) => {
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ path: envSimple, systemvars: true })
+    test('includes system variables', async () => {
+      await expectReplacements(
+        new Dotenv({ path: envSimple, systemvars: true }),
+        { TEST: 'testing', PATH: '/usr/local/bin:/usr/local/sbin:' }
       )
-
-      compile(config, (result) => {
-        expect(result).toMatch('const TEST = "testing"')
-        expect(result).toMatch('const PATH = "/usr/local/bin:/usr/local/sbin:')
-
-        done()
-      })
     })
 
-    test('should pass if the systemvar satisfies the requirement', (done) => {
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ safe: envSystemvarsExample, systemvars: true })
+    test('lets a system variable satisfy safe mode', async () => {
+      await expectReplacements(
+        new Dotenv({ safe: envSystemvarsExample, systemvars: true }),
+        { TEST: 'hi', PATH: '/usr/local/bin:/usr/local/sbin:' }
       )
-
-      compile(config, (result) => {
-        expect(result).toMatch('const TEST = "hi"')
-        expect(result).toMatch(/const PATH = ".*[\\/].*"/)
-
-        done()
-      })
     })
 
-    test('should not allow local variables to override systemvars', (done) => {
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ path: envSystemvars, systemvars: true })
-      )
+    test('does not let file variables override system variables', async () => {
+      const result = await compile(new Dotenv({ path: envSystemvars, systemvars: true }))
 
-      compile(config, (result) => {
-        expect(result).toMatch('const TEST = "MISSING_ENV_VAR".TEST')
-        expect(result).not.toMatch('const PATH = ""')
-
-        done()
-      })
+      assert.match(result, /const TEST = "MISSING_ENV_VAR"\.TEST/)
+      assert.match(result, /const PATH = "\/usr\/local\/bin:\/usr\/local\/sbin:"/)
     })
 
-    test('Should give the highest priority for the system variables', (done) => {
+    test('gives system variables the highest priority', async () => {
       process.env.TEST = 'production'
 
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ safe: true, systemvars: true, defaults: true })
+      await expectReplacements(
+        new Dotenv({ safe: true, systemvars: true, defaults: true }),
+        { TEST: 'production', TEST2: 'hidefault' }
       )
-
-      compile(config, (result) => {
-        expect(result).toMatch('const TEST = "production"')
-        expect(result).toMatch('const TEST2 = "hidefault"')
-
-        done()
-      })
-
-      delete process.env.TEST
     })
   })
 
   describe('Empty variables', () => {
-    test('Should load fine (not-safe)', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envOneEmpty }),
-        oneEmptyResult,
-        done
-      )
+    test('loads (not safe)', async () => {
+      await expectReplacements(new Dotenv({ path: envOneEmpty }), oneEmptyResult)
     })
 
-    test('Should fail on safe mode', (done) => {
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ path: envOneEmpty, safe: envOneEmptyExample })
-      )
-
-      webpack(config, (err) => {
-        expect(err.message).toBe('Missing environment variable: TEST')
-
-        done()
-      })
+    test('fails in safe mode', async () => {
+      await expectMissing(new Dotenv({ path: envOneEmpty, safe: envOneEmptyExample }), 'TEST')
     })
 
-    test('Should succeed in safe mode if allowEmptyValues is true', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envOneEmpty, safe: envOneEmptyExample, allowEmptyValues: true }),
-        oneEmptyResult,
-        done
+    test('passes in safe mode with allowEmptyValues', async () => {
+      await expectReplacements(
+        new Dotenv({ path: envOneEmpty, safe: envOneEmptyExample, allowEmptyValues: true }),
+        oneEmptyResult
       )
     })
   })
 
   describe('Missing a variable', () => {
-    test('Should load fine (not-safe)', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envMissingOne }),
-        missingOneResult,
-        done
-      )
+    test('loads (not safe)', async () => {
+      await expectReplacements(new Dotenv({ path: envMissingOne }), missingOneResult)
     })
 
-    test('Should fail on safe mode (if allowEmptyValues is false)', (done) => {
-      const config = getConfig(
-        'web',
-        new DotenvPlugin({ path: envMissingOne, safe: envMissingOneExample })
+    test('fails in safe mode, even with allowEmptyValues', async () => {
+      await expectMissing(new Dotenv({ path: envMissingOne, safe: envMissingOneExample }), 'TEST')
+      await expectMissing(
+        new Dotenv({ path: envMissingOne, safe: envMissingOneExample, allowEmptyValues: true }),
+        'TEST'
       )
-
-      webpack(config, (err) => {
-        expect(err.message).toBe('Missing environment variable: TEST')
-
-        done()
-      })
     })
   })
 
   describe('Silent mode', () => {
-    test('Should display warning by default', (done) => {
-      compile(getConfig('web', new DotenvPlugin({ path: false })), () => {
-        expect(global.console.warn).toHaveBeenCalled()
-
-        done()
-      })
+    test('warns about a missing file by default', async () => {
+      await compile(new Dotenv({ path: env('.does.not.exist') }))
+      assert.equal(warn.mock.callCount(), 1)
     })
 
-    test('Should not display warning when silent mode enabled', (done) => {
-      compile(
-        getConfig('web', new DotenvPlugin({ path: false, silent: true })),
-        () => {
-          expect(global.console.warn).toHaveBeenCalledTimes(0)
-
-          done()
-        }
-      )
+    test('does not warn when silent', async () => {
+      await compile(new Dotenv({ path: env('.does.not.exist'), silent: true }))
+      assert.equal(warn.mock.callCount(), 0)
     })
   })
 
   describe('process.env stubbing', () => {
     const expectToBeStubbed = (result) => {
-      expect(result).toMatch('const TEST = "testing"')
-      expect(result).toMatch('const TEST2 = "MISSING_ENV_VAR".TEST2')
-      expect(result).toMatch('const NODE_ENV = "development"')
-      expect(result).toMatch('const MONGOLAB_USER = "MISSING_ENV_VAR".MONGOLAB_USER')
+      assert.match(result, /const TEST = "testing"/)
+      assert.match(result, /const TEST2 = "MISSING_ENV_VAR"\.TEST2/)
+      assert.match(result, /const NODE_ENV = "development"/)
+      assert.match(result, /const MONGOLAB_USER = "MISSING_ENV_VAR"\.MONGOLAB_USER/)
     }
 
     const expectNotToBeStubbed = (result) => {
-      expect(result).toMatch('const TEST = "testing"')
-      expect(result).toMatch('const TEST2 = process.env.TEST2')
-      expect(result).toMatch('const NODE_ENV = "development"')
-      expect(result).toMatch('const MONGOLAB_USER = process.env.MONGOLAB_USER')
+      assert.match(result, /const TEST = "testing"/)
+      assert.match(result, /const TEST2 = process\.env\.TEST2/)
+      assert.match(result, /const NODE_ENV = "development"/)
+      assert.match(result, /const MONGOLAB_USER = process\.env\.MONGOLAB_USER/)
     }
 
-    const plugin = new DotenvPlugin({ path: envSimple })
     const cases = [
       ['web', true],
       [['web'], true],
@@ -437,50 +360,32 @@ describe('Main', () => {
       [['es2020', 'node'], false]
     ]
 
-    test.each(cases)('%s', (target, shouldStub, done) => {
-      compile(
-        getConfig(target, plugin),
-        (result) => {
-          if (shouldStub) {
-            expectToBeStubbed(result)
-          } else {
-            expectNotToBeStubbed(result)
-          }
-
-          done()
+    for (const [target, shouldStub] of cases) {
+      test(`${JSON.stringify(target)} is ${shouldStub ? '' : 'not '}stubbed`, async () => {
+        const result = await compile(new Dotenv({ path: envSimple }), target)
+        if (shouldStub) {
+          expectToBeStubbed(result)
+        } else {
+          expectNotToBeStubbed(result)
         }
-      )
+      })
+    }
+
+    test('stubs when target is false', () => {
+      assert.equal(new Dotenv().shouldStub({ target: false }), true)
     })
 
     describe('ignoreStub override', () => {
-      // `ignoreStub == null` case is covered by above test
-
-      test('should never stub if set to true', (done) => {
-        const plugin = new DotenvPlugin({ ignoreStub: true, path: envSimple })
-
-        compile(getConfig('web', plugin), (result) => {
-          expectNotToBeStubbed(result)
-
-          compile(getConfig('node', plugin), (result) => {
-            expectNotToBeStubbed(result)
-
-            done()
-          })
-        })
+      test('never stubs when true', async () => {
+        const plugin = new Dotenv({ ignoreStub: true, path: envSimple })
+        expectNotToBeStubbed(await compile(plugin, 'web'))
+        expectNotToBeStubbed(await compile(plugin, 'node'))
       })
 
-      test('should always stub if set to false', (done) => {
-        const plugin = new DotenvPlugin({ ignoreStub: false, path: envSimple })
-
-        compile(getConfig('web', plugin), (result) => {
-          expectToBeStubbed(result)
-
-          compile(getConfig('node', plugin), (result) => {
-            expectToBeStubbed(result)
-
-            done()
-          })
-        })
+      test('always stubs when false', async () => {
+        const plugin = new Dotenv({ ignoreStub: false, path: envSimple })
+        expectToBeStubbed(await compile(plugin, 'web'))
+        expectToBeStubbed(await compile(plugin, 'node'))
       })
     })
   })
@@ -488,70 +393,41 @@ describe('Main', () => {
   describe('Alternative prefix', () => {
     const prefix = 'META_ENV_'
 
-    test('Should include environment variables from .env file in the root dir.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ prefix }),
-        altDefaultEnvResult,
-        done
-      )
+    test('includes variables from .env', async () => {
+      await expectReplacements(new Dotenv({ prefix }), altDefaultEnvResult)
     })
 
-    test('Should include environment variables from provided .env file.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envSimple, prefix }),
-        altSimpleResult,
-        done
-      )
+    test('includes variables from the given file', async () => {
+      await expectReplacements(new Dotenv({ path: envSimple, prefix }), altSimpleResult)
     })
 
-    test('Should include default environment variables from .env.defaults with .env overrides.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ defaults: true, prefix }),
-        altDefaultsResult,
-        done
-      )
+    test('includes .env.defaults, with .env winning', async () => {
+      await expectReplacements(new Dotenv({ defaults: true, prefix }), altDefaultsResult)
     })
 
-    test('Should include default environment variables from provided defaults file with .env overrides.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ defaults: envDefaults, prefix }),
-        altDefaultsResult2,
-        done
-      )
+    test('includes the given defaults file, with .env winning', async () => {
+      await expectReplacements(new Dotenv({ defaults: envDefaults, prefix }), altDefaultsResult2)
     })
 
-    test('Should include environment variables with empty vars from provided .env file.', (done) => {
-      expectResultsToContainReplacements(
-        new DotenvPlugin({ path: envOneEmpty, prefix }),
-        altOneEmptyResult,
-        done
-      )
+    test('includes empty values', async () => {
+      await expectReplacements(new Dotenv({ path: envOneEmpty, prefix }), altOneEmptyResult)
     })
 
-    describe('Stubbing when prefix is set', () => {
-      const notStubbed = [
+    test('does not stub process.env', async () => {
+      const result = await compile(new Dotenv({ prefix, path: envSimple }))
+
+      for (const expectation of [
         'const TEST_ALT = "testing"',
         'const TEST2_ALT = META_ENV_TEST2',
-        // Replacement of NODE_ENV to mode, specified in webpack config,
-        // is inteded behaviour of webpack
+        // webpack itself replaces NODE_ENV with the configured mode.
         // @see https://webpack.js.org/configuration/mode/
         'const NODE_ENV = "development"',
         'const BASIC = process.env.BASIC',
         'const MONGOLAB_USER = process.env.MONGOLAB_USER',
         'const MONGOLAB_PORT = process.env.MONGOLAB_PORT'
-      ]
-
-      test('Should not stab if prefix is set to value other than process.env', (done) => {
-        const plugin = new DotenvPlugin({ prefix, path: envSimple })
-
-        compile(getConfig('web', plugin), (result) => {
-          notStubbed.forEach((expectation) => {
-            expect(result).toMatch(expectation)
-          })
-
-          done()
-        })
-      })
+      ]) {
+        assert.ok(result.includes(expectation), `expected ${expectation}`)
+      }
     })
   })
 })

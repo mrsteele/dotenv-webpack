@@ -2,27 +2,33 @@
   "name": "dotenv-webpack",
   "description": "A simple webpack plugin to support dotenv.",
   "version": "0.0.0-semantically-released",
-  "main": "src/index.js",
+  "type": "commonjs",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "types/index.d.ts"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "precommit": "npm run lint",
-    "prepush": "npm t",
-    "lint": "XDG_CACHE_HOME=./.cache standard",
-    "predoc": "rimraf docs",
-    "doc": "jsdoc src/index.js -d docs",
-    "test": "jest",
-    "build": "node -e \"require('./src')\"",
-    "travis": "npm run lint && npm t"
+    "lint": "eslint .",
+    "typecheck": "tsc -p test/types/tsconfig.json",
+    "test": "node --test --test-reporter=spec test/index.test.js",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=src/** test/index.test.js",
+    "check:package": "publint --strict"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/mrsteele/dotenv-webpack.git"
-  },
-  "jest": {
-    "coverageDirectory": "./coverage/",
-    "collectCoverage": true,
-    "watchPathIgnorePatterns": [
-      "output/.*?"
-    ]
+    "url": "git+https://github.com/mrsteele/dotenv-webpack.git"
   },
   "keywords": [
     "dotenv",
@@ -42,28 +48,22 @@
     "url": "https://github.com/mrsteele/dotenv-webpack/issues"
   },
   "homepage": "https://github.com/mrsteele/dotenv-webpack#readme",
-  "engines": {
-    "node": ">=18.18.0"
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "peerDependencies": {
-    "webpack": "^4 || ^5"
+    "webpack": "^5"
   },
   "dependencies": {
-    "dotenv-defaults": "^5.0.2"
+    "dotenv-defaults": "^7.0.0"
   },
   "devDependencies": {
-    "husky": "^9.1.7",
-    "jest": "^30.2.0",
-    "jsdoc": "^4.0.5",
-    "rimraf": "^6.0.1",
-    "sinon": "^21.0.0",
-    "standard": "^17.1.2",
-    "webpack": "^5.102.1"
-  },
-  "files": [
-    "src",
-    "types/index.d.ts"
-  ],
-  "browser": "src/index.js",
-  "types": "types/index.d.ts"
+    "@types/node": "^20.19.43",
+    "eslint": "^10.16.0",
+    "neostandard": "^0.14.1",
+    "publint": "^0.3.25",
+    "typescript": "^6.0.3",
+    "webpack": "^5.113.0"
+  }
 }

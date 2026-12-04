@@ -1,84 +1,83 @@
 name: Main
-on: push
 
-# TODO - Need to not repeat the checkout and setup node steps...
+on:
+  push:
+    branches:
+      - master
+      - next
+      - beta
+      - '[0-9]+.x'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Set the job key. The key is displayed as the job name
-  # when a job name is not provided
   lint:
+    name: Lint and type-check
     runs-on: ubuntu-latest
     steps:
-      - name: 🛑 Cancel Previous Runs
-        uses: styfle/cancel-workflow-action@0.6.0
+      - uses: actions/checkout@v7
         with:
-          access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Checkout
-        uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
-          fetch-depth: 0
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install dependencies
-        run: npm i
-      - name: Lint
-        run: npm run lint
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Check package exports and types
+        run: npm run check:package
+
   test:
-    name: Test Node v${{ matrix.node }}
+    name: Test on Node ${{ matrix.node }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        node: [ '18', '20', '22' ]
+        node: [20, 22, 24, 26]
     steps:
-      - name: 🛑 Cancel Previous Runs
-        uses: styfle/cancel-workflow-action@0.6.0
+      - uses: actions/checkout@v7
         with:
-          access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
-      - name: Install dependencies
-        run: npm i
-      - name: Test
-        run: npm t
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
   release:
     name: Release
-    # Only run on "master" branch
-    if: ${{ github.ref == 'refs/heads/master' }}
+    needs: [lint, test]
+    if: github.event_name == 'push' && github.repository == 'mrsteele/dotenv-webpack'
     runs-on: ubuntu-latest
-    needs: [
-      test,
-      lint
-    ]
+    environment: npm
+    permissions:
+      contents: write # create tags and GitHub releases
+      issues: write # comment on released issues
+      pull-requests: write # comment on released pull requests
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
-      - name: 🛑 Cancel Previous Runs
-        uses: styfle/cancel-workflow-action@0.6.0
-        with:
-          access_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
-      - name: Build
-        run: npm i && npm run build
-      - name: 🚀 Release
-        uses: cycjimmy/semantic-release-action@v2
-        with:
-          semantic_version: 17
-          branches: |
-            [
-              'master'
-            ]
+          # semantic-release 26 needs Node 26.13+; Node 26 ships npm 11, which
+          # supports trusted publishing.
+          node-version: 26
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - name: Release
+        run: npx --yes semantic-release@26.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
