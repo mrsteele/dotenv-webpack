@@ -1,19 +1,38 @@
-const dotenv = require('dotenv-defaults')
-const fs = require('fs')
+'use strict'
 
-// Mostly taken from here: https://github.com/motdotla/dotenv-expand/blob/master/lib/main.js#L4
-const interpolate = (env, vars) => {
-  const matches = env.match(/\$([a-zA-Z0-9_]+)|\${([a-zA-Z0-9_]+)}/g) || []
+const { readFileSync } = require('node:fs')
+const { parse } = require('dotenv-defaults')
 
-  matches.forEach((match) => {
-    const key = match.replace(/\$|{|}/g, '')
-    let variable = vars[key] || ''
-    variable = interpolate(variable, vars)
-    env = env.replace(match, variable)
+const DEFAULT_PATH = './.env'
+const DEFAULT_PREFIX = 'process.env.'
+
+// `$NAME` or `${NAME}`, optionally escaped with a leading backslash (`\$NAME`).
+const VARIABLE = /(\\)?\$(?:\{(\w+)\}|(\w+))/g
+
+/**
+ * Expands `$NAME` and `${NAME}` references in a value. Unknown names expand
+ * to an empty string, `\$NAME` is kept as a literal `$NAME`, and a reference
+ * back to a variable that is already being expanded (`A=$B`, `B=$A`) expands
+ * to an empty string instead of recursing forever.
+ * @param {string} value - The value to expand.
+ * @param {Record<string, string | undefined>} vars - The variables to read from.
+ * @param {Set<string>} [seen] - The names being expanded, to detect cycles.
+ * @returns {string}
+ */
+const interpolate = (value, vars, seen = new Set()) =>
+  value.replace(VARIABLE, (match, escaped, braced, bare) => {
+    if (escaped) {
+      return match.slice(1)
+    }
+
+    const key = braced ?? bare
+    const next = Object.hasOwn(vars, key) ? vars[key] : undefined
+    if (next == null || seen.has(key)) {
+      return ''
+    }
+
+    return interpolate(next, vars, new Set(seen).add(key))
   })
-
-  return env
-}
 
 const isMainThreadElectron = (target) =>
   target.startsWith('electron') && target.endsWith('main')
@@ -21,137 +40,97 @@ const isMainThreadElectron = (target) =>
 class Dotenv {
   /**
    * The dotenv-webpack plugin.
-   * @param {Object} options - The parameters.
-   * @param {String} [options.path=./.env] - The location of the environment variable.
-   * @param {Boolean|String} [options.safe=false] - If false ignore safe-mode, if true load `'./.env.example'`, if a string load that file as the sample.
-   * @param {Boolean} [options.systemvars=false] - If true, load system environment variables.
-   * @param {Boolean} [options.silent=false] - If true, suppress warnings, if false, display warnings.
-   * @param {String} [options.prefix=process.env.] - The prefix, used to denote environment variables.
-   * @returns {webpack.DefinePlugin}
+   * @param {import('../types').DotenvOptions} [config] - The options.
    */
   constructor (config = {}) {
-    this.config = Object.assign({}, {
-      path: './.env',
-      prefix: 'process.env.'
-    }, config)
+    this.config = {
+      ...config,
+      path: config.path ?? DEFAULT_PATH,
+      prefix: config.prefix ?? DEFAULT_PREFIX
+    }
   }
 
+  /**
+   * @param {import('webpack').Compiler} compiler
+   */
   apply (compiler) {
-    const variables = this.gatherVariables()
-    const target = compiler.options.target ?? 'web'
-    const version = (compiler.webpack && compiler.webpack.version) || '4'
+    const { DefinePlugin } = compiler.webpack
     const data = this.formatData({
-      variables,
-      target,
-      version
+      variables: this.gatherVariables(),
+      target: compiler.options.target ?? 'web'
     })
-    const DefinePlugin = (compiler.webpack && compiler.webpack.DefinePlugin) || require('webpack').DefinePlugin
 
     new DefinePlugin(data).apply(compiler)
   }
 
   gatherVariables () {
-    const { safe, allowEmptyValues } = this.config
-    const vars = this.initializeVars()
-
+    const { safe, allowEmptyValues, systemvars } = this.config
     const { env, blueprint } = this.getEnvs()
 
-    Object.keys(blueprint).forEach(key => {
-      const value = Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : env[key]
+    // System variables win over anything read from a file.
+    const vars = systemvars ? { ...env, ...process.env } : { ...env }
 
-      const isMissing = typeof value === 'undefined' || value === null ||
-        (!allowEmptyValues && value === '')
-
-      if (safe && isMissing) {
-        throw new Error(`Missing environment variable: ${key}`)
-      } else {
-        vars[key] = value
-      }
-    })
-
-    // add the leftovers
     if (safe) {
-      Object.keys(env).forEach((key) => {
-        if (!Object.prototype.hasOwnProperty.call(vars, key)) {
-          vars[key] = env[key]
+      for (const key of Object.keys(blueprint)) {
+        const value = Object.hasOwn(vars, key) ? vars[key] : undefined
+        if (value == null || (!allowEmptyValues && value === '')) {
+          throw new Error(`Missing environment variable: ${key}`)
         }
-      })
+      }
     }
 
     return vars
   }
 
-  initializeVars () {
-    return (this.config.systemvars) ? Object.assign({}, process.env) : {}
-  }
-
   getEnvs () {
-    const { path, silent, safe } = this.config
+    const { safe } = this.config
+    const env = parse(this.loadFile(this.config.path), this.getDefaults())
 
-    const env = dotenv.parse(this.loadFile({
-      file: path,
-      silent
-    }), this.getDefaults())
-
-    let blueprint = env
-    if (safe) {
-      let file = `${path}.example`
-      if (safe !== true) {
-        file = safe
-      }
-      blueprint = dotenv.parse(this.loadFile({
-        file,
-        silent
-      }))
+    if (!safe) {
+      return { env, blueprint: env }
     }
 
-    return {
-      env,
-      blueprint
-    }
+    const file = safe === true ? `${this.basePath()}.example` : safe
+    return { env, blueprint: parse(this.loadFile(file)) }
   }
 
   getDefaults () {
-    const { path, silent, defaults } = this.config
+    const { defaults } = this.config
 
-    if (defaults) {
-      return this.loadFile({
-        file: defaults === true ? `${path}.defaults` : defaults,
-        silent
-      })
+    if (!defaults) {
+      return ''
     }
 
-    return ''
+    return this.loadFile(defaults === true ? `${this.basePath()}.defaults` : defaults)
   }
 
-  formatData ({ variables = {}, target, version }) {
+  /**
+   * The path that `.example` and `.defaults` are appended to. With
+   * `path: false` no env file is read, but `./.env.example` and
+   * `./.env.defaults` can still be.
+   * @returns {string}
+   */
+  basePath () {
+    return this.config.path || DEFAULT_PATH
+  }
+
+  formatData ({ variables = {}, target }) {
     const { expand, prefix } = this.config
-    const formatted = Object.keys(variables).reduce((obj, key) => {
-      const v = variables[key]
-      const vKey = `${prefix}${key}`
-      let vValue
-      if (expand) {
-        if (v.substring(0, 2) === '\\$') {
-          vValue = v.substring(1)
-        } else if (v.indexOf('\\$') > 0) {
-          vValue = v.replace(/\\\$/g, '$')
-        } else {
-          vValue = interpolate(v, variables)
-        }
-      } else {
-        vValue = v
-      }
+    const formatted = {}
 
-      obj[vKey] = JSON.stringify(vValue)
+    for (const [key, value] of Object.entries(variables)) {
+      const expanded = expand && typeof value === 'string'
+        ? interpolate(value, variables, new Set([key]))
+        : value
 
-      return obj
-    }, {})
+      formatted[`${prefix}${key}`] = JSON.stringify(expanded)
+    }
 
     // We have to stub any remaining `process.env`s due to Webpack 5 not polyfilling it anymore
     // https://github.com/mrsteele/dotenv-webpack/issues/240#issuecomment-710231534
     // However, if someone targets Node or Electron `process.env` still exists, and should therefore be kept
     // https://webpack.js.org/configuration/target
-    if (this.shouldStub({ target, version })) {
+    if (this.shouldStub({ target })) {
       // Results in `"MISSING_ENV_VAR".NAME` which is valid JS
       formatted['process.env'] = '"MISSING_ENV_VAR"'
     }
@@ -159,51 +138,52 @@ class Dotenv {
     return formatted
   }
 
-  shouldStub ({ target: targetInput, version }) {
-    if (!version.startsWith('5')) {
+  shouldStub ({ target }) {
+    const { prefix, ignoreStub } = this.config
+
+    // Only stub `process.env` itself, and never when told not to.
+    if (prefix !== DEFAULT_PREFIX || ignoreStub === true) {
       return false
     }
 
-    const targets = Array.isArray(targetInput) ? targetInput : [targetInput]
+    if (ignoreStub === false) {
+      return true
+    }
 
-    return targets.every(
-      target =>
-        // If configured prefix is 'process.env'
-        this.config.prefix === 'process.env.' &&
-        // If we're not configured to never stub
-        this.config.ignoreStub !== true &&
-        // And
-        (
-          // We are configured to always stub
-          this.config.ignoreStub === false ||
-          // Or if we should according to the target
-          (!target.includes('node') && !isMainThreadElectron(target))
-        )
-    )
+    // `target: false` (or anything that isn't a target name) gives us nothing
+    // to go on, so treat it like the browser and stub.
+    const targets = [target].flat().filter((t) => typeof t === 'string')
+
+    return targets.every((t) => !t.includes('node') && !isMainThreadElectron(t))
   }
 
   /**
-   * Load a file.
-   * @param {String} config.file - The file to load.
-   * @param {Boolean} config.silent - If true, suppress warnings, if false, display warnings.
-   * @returns {Object}
+   * Reads a file, warning (unless silent) and returning an empty string if
+   * it can't be read. `false` skips the file without a warning.
+   * @param {string | false} file - The file to load.
+   * @returns {string}
    */
-  loadFile ({ file, silent }) {
+  loadFile (file) {
+    if (file === false) {
+      return ''
+    }
+
     try {
-      return fs.readFileSync(file, 'utf8')
-    } catch (err) {
-      this.warn(`Failed to load ${file}.`, silent)
-      return {}
+      return readFileSync(file, 'utf8')
+    } catch {
+      this.warn(`Failed to load ${file}.`)
+      return ''
     }
   }
 
   /**
-   * Displays a console message if 'silent' is falsey
-   * @param {String} msg - The message.
-   * @param {Boolean} silent - If true, display the message, if false, suppress the message.
+   * Prints a warning unless the `silent` option is set.
+   * @param {string} msg - The message.
    */
-  warn (msg, silent) {
-    !silent && console.warn(msg)
+  warn (msg) {
+    if (!this.config.silent) {
+      console.warn(msg)
+    }
   }
 }
 

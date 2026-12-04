@@ -31,3 +31,10 @@ const WITHOUT_CURLY_BRACES_URI_RECURSIVELY = process.env.WITHOUT_CURLY_BRACES_UR
 // Alternative prefix
 const TEST_ALT = META_ENV_TEST
 const TEST2_ALT = META_ENV_TEST2
+
+// Expand edge cases
+const ESCAPED_MIDDLE = process.env.ESCAPED_MIDDLE
+const SPECIAL_EXPAND = process.env.SPECIAL_EXPAND
+const CIRCULAR_A = process.env.CIRCULAR_A
+const CIRCULAR_B = process.env.CIRCULAR_B
+const SELF = process.env.SELF

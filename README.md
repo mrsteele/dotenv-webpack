@@ -10,28 +10,26 @@ A secure webpack plugin that supports dotenv and other environment variables and
   <a href="https://www.npmjs.com/package/dotenv-webpack" target="_blank">
     <img alt="npm" src="https://img.shields.io/npm/v/dotenv-webpack.svg?maxAge=0&style=flat" />
   </a>
-  <a href="https://codecov.io/gh/mrsteele/dotenv-webpack" target="_blank">
-    <img alt="codecov" src="https://codecov.io/gh/mrsteele/dotenv-webpack/branch/master/graph/badge.svg" />
-  </a>
   <a href="https://github.com/mrsteele/dotenv-webpack/actions/workflows/main.yml" target="_blank">
     <img alt="Main" src="https://github.com/mrsteele/dotenv-webpack/actions/workflows/main.yml/badge.svg" />
   </a>
-  <img alt="Vulnerabilities Score" src="https://snyk-widget.herokuapp.com/badge/npm/dotenv-webpack/badge.svg" />
-  <img alt="Known Vulnerabilities" src="https://snyk.io/test/github/mrsteele/dotenv-webpack/badge.svg" />
-  <object id="badge" data="https://snyk-widget.herokuapp.com/badge/npm/dotenv-webpack/badge.svg" type="image/svg+xml"></object>
 </div>
 
 ## Installation
 
 Include the package locally in your repository.
 
-`npm install dotenv-webpack --save-dev`
+```bash
+npm install dotenv-webpack --save-dev
+```
+
+Requires Node.js 20 or later and webpack 5. Upgrading from v9? See the [migration guide](MIGRATION.md).
 
 ## Description
 
-`dotenv-webpack` wraps `dotenv` and `Webpack.DefinePlugin`. As such, it does a text replace in the resulting bundle for any instances of `process.env`.
+`dotenv-webpack` wraps [`dotenv-defaults`](https://www.npmjs.com/package/dotenv-defaults) (and so `dotenv`) and webpack's `DefinePlugin`. As such, it does a text replace in the resulting bundle for any instances of `process.env`.
 
-Your `.env` files can include sensitive information. Because of this,`dotenv-webpack` will only expose environment variables that are **explicitly referenced in your code** to your final bundle.
+Your `.env` files can include sensitive information. Because of this, `dotenv-webpack` will only expose environment variables that are **explicitly referenced in your code** to your final bundle.
 
 Interested in taking your environments to the next level? Check out the [Dotenv Organization](https://www.dotenv.org/get-started?r=3).
 
@@ -61,6 +59,17 @@ module.exports = {
     new Dotenv()
   ]
   ...
+};
+```
+
+ES module configs work too:
+
+```javascript
+// webpack.config.mjs
+import Dotenv from 'dotenv-webpack';
+
+export default {
+  plugins: [new Dotenv()]
 };
 ```
 
@@ -94,7 +103,7 @@ Due to the fact that we use `webpack.DefinePlugin` under the hood, we cannot sup
 
 ## `process.env` stubbing / replacing
 
-`process.env` is not polyfilled in Webpack 5+, leading to errors in environments where `process` is `null` (browsers).
+`process.env` is not polyfilled in webpack 5, leading to errors in environments where `process` is not defined (browsers).
 
 We automatically replace any remaining `process.env`s in these environments with `"MISSING_ENV_VAR"` to avoid these errors.
 
@@ -106,12 +115,12 @@ If you are running into issues where you or another package you use interfaces w
 
 Use the following properties to configure your instance.
 
-* **path** (`'./.env'`) - The path to your environment variables. This same path applies to the `.env.example` and `.env.defaults` files. [Read more here](#about-path-settings).
+* **path** (`'./.env'`) - The path to your environment variables. This same path applies to the `.env.example` and `.env.defaults` files. Set to `false` to skip the env file (for example, to use only `systemvars` or `defaults`). [Read more here](#about-path-settings).
 * **safe** (`false`) - If true, load '.env.example' to verify the '.env' variables are all set. Can also be a string to a different file.
 * **allowEmptyValues** (`false`) - Whether to allow empty strings in safe mode. If false, will throw an error if any env variables are empty (but only if safe mode is enabled).
 * **systemvars** (`false`) - Set to true if you would rather load all system variables as well (useful for CI purposes).
 * **silent** (`false`) - If true, all warnings will be suppressed.
-* **expand** (`false`) - Allows your variables to be "expanded" for reusability within your `.env` file.
+* **expand** (`false`) - Allows your variables to be "expanded" for reusability within your `.env` file: `$NAME` and `${NAME}` are replaced with that variable's value (or an empty string if it isn't set). Write `\$NAME` to keep a literal `$NAME`.
 * **defaults** (`false`) - Adds support for `dotenv-defaults`. If set to `true`, uses `./.env.defaults`. If a string, uses that location for a defaults file. Read more at [npm](https://www.npmjs.com/package/dotenv-defaults).
 * **ignoreStub** (`false`) - Override the automatic check whether to stub `process.env`. [Read more here](#user-content-processenv-stubbing--replacing).
 * **prefix** (`'process.env.'`) - The prefix to use before the name of your env variables.
@@ -127,8 +136,10 @@ module.exports = {
       safe: true, // load '.env.example' to verify the '.env' variables are all set. Can also be a string to a different file.
       allowEmptyValues: true, // allow empty variables (e.g. `FOO=`) (treat it as empty string, rather than missing)
       systemvars: true, // load all the predefined 'process.env' variables which will trump anything local per dotenv specs.
-      silent: true, // hide any errors
+      silent: true, // hide any warnings about files that can't be read
+      expand: true, // expand `$NAME` and `${NAME}` references in values
       defaults: false, // load '.env.defaults' as the default values if empty.
+      ignoreStub: true, // never replace leftover `process.env` references
       prefix: 'import.meta.env.' // reference your env variables as 'import.meta.env.ENV_VAR'.
     })
   ]

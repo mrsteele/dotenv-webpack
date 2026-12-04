@@ -6,9 +6,9 @@ Pull requests are accepted.
 
 Pull requests will be **considered** if they pass the following criteria:
 
-1. Code passes all unit tests.
-1. Code coverage is still above 95% accross the board.
-1. Commit matches suggested format (see **Commit Format** below).
+1. `npm run lint`, `npm run typecheck` and `npm test` pass.
+1. New behavior and bug fixes come with tests (`npm run coverage` shows coverage).
+1. Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (see **Commit Format** below).
 
 If all of the above is passed, your request will be considered. Please allow
 for a few days for follow-up to your request. Any issues with your request
@@ -16,12 +16,10 @@ will be posted directly to the request itself.
 
 ## Commit Format
 
-Commits should match the suggested workflow and format.
+Releases are made by [semantic-release](https://github.com/semantic-release/semantic-release)
+from commit messages, so they need to look like `<type>(<scope>): <subject>`,
+for example `fix: expand variables next to escaped ones`. Use `feat` for new
+features, `fix` for bug fixes, and add a `BREAKING CHANGE:` footer for changes
+that need a major release.
 
-1. Change code.
-1. Type `git commit -a -m "<type>(<scope>): <subject>"`
-    1. The [standardjs](http://standardjs.com/) linter will run.
-    1. We also use default parameters from [validate-commit-msg](https://github.com/kentcdodds/validate-commit-msg) for validation.
-1. Type `git push`
-    1. Tests will run before the commit is pushed to validate everything still runs as expected.
-    1. When ready, open a [pull-request](https://github.com/mrsteele/dotenv-webpack/compare?expand=1).
+When ready, open a [pull request](https://github.com/mrsteele/dotenv-webpack/compare?expand=1).
